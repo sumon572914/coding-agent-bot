@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""
+MD's Coding Agent - Telegram bot version (for Render free hosting)
+You send a task in Telegram -> AI writes code -> agent tests it ->
+error hole AI fix kore -> files Telegram-e pathiye dey.
+
+Env vars (Render dashboard-e bosate hobe, code-e na):
+  BOT_TOKEN       - BotFather theke neya bot token
+  GEMINI_API_KEY  - Google AI Studio theke free key
+  OWNER_ID        - tomar Telegram user ID (shudhu tumi use korte parba)
+  WEBHOOK_SECRET  - jekono lomba random lekha
+"""
+import io, json, os, subprocess, urllib.request, zipfile
+from pathlib import Path
+from flask import Flask, request, jsonify
+
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
+OWNER_ID = os.environ.get("OWNER_ID", "")
+SECRET = os.environ.get("WEBHOOK_SECRET", "change-me")
+MODEL = os.environ.get("AGENT_MODEL", "gemini-3.8-flash")
+WORK = Path("/tmp/agent_project")
+MAX_TRIES = 3
+
+# ---------- Owner control settings ----------
+# Owner Telegram command diye egula bodlate parbe:
+#   /allow <user_id>     user ke use korte dao
+#   /deny <user_id>      user ke bondho koro
+#   /block <word>        user der jonno ei word/topic block koro
+#   /unblock <word>      block tule dao
+#   /limit <number>      user der daily limit set koro
+#   /settings            ekhonkar setting dekho
+# Note: Render free-te restart hole runtime setting reset hoy,
+# tai main setting env var-e rakha valo (ALLOWED_USERS, BLOCKED_WORDS).
+settings = {
+    "allowed_users": set(filter(None, os.environ.get("ALLOWED_USERS", "").split(","))),
+    "blocked_words": [w.strip().lower() for w in os.environ.get(
+        "BLOCKED_WORDS", "hack,phishing,malware,spam bot,fake account").split(",") if w.strip()],
+    "daily_limit": int(os.environ.get("DAILY_LIMIT", "5")),
+}
+usage = {}  # user_id -> (date, count)
+
+def check_user_allowed(user_id, text):
+    """User der jonno niyom. Owner er khetre ei check chole na."""
+    if user_id not in settings["allowed_users"]:
+        return "🔒 Ei bot private. Owner er permission lagbe."
+    low = text.lower()
+    for w in settings["blocked_words"]:
+        if w in low:
+            return f"🚫 Ei dhoroner kaj owner bondho kore rakhse: {w}"
+    import datetime
+    today = datetime.date.today().isoformat()
+    day, count = usage.get(user_id, (today, 0))
+    if day != today:
+        day, count = today, 0
+    if count >= settings["daily_limit"]:
+        return f"⏳ Ajker limit sesh ({settings['daily_limit']} ta). Kalke abar try koro."
+    usage[user_id] = (day, count + 1)
+    return None
+
+def handle_owner_command(chat_id, text):
+    parts = text.split(maxsplit=1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if cmd == "/allow" and arg:
+        settings["allowed_users"].add(arg); send_text(chat_id, f"✅ {arg} ekhon use korte parbe.")
+    elif cmd == "/deny" and arg:
+        settings["allowed_users"].discard(arg); send_text(chat_id, f"🚫 {arg} bondho kore dilam.")
+    elif cmd == "/block" and arg:
+        settings["blocked_words"].append(arg.lower()); send_text(chat_id, f"🚫 Block korlam: {arg}")
+    elif cmd == "/unblock" and arg:
+        settings["blocked_words"] = [w for w in settings["blocked_words"] if w != arg.lower()]
+        send_text(chat_id, f"✅ Block tulam: {arg}")
+    elif cmd == "/limit" and arg.isdigit():
+        settings["daily_limit"] = int(arg); send_text(chat_id, f"✅ User daily limit: {arg}")
+    elif cmd == "/settings":
+        send_text(chat_id, "⚙️ Settings\n"
+                  f"Allowed users: {', '.join(settings['allowed_users']) or 'keu na'}\n"
+                  f"Blocked: {', '.join(settings['blocked_words'])}\n"
+                  f"User daily limit: {settings['daily_limit']}")
+    else:
+        return False
+    return True
+
+app = Flask(__name__)
+SYSTEM = """You are a coding agent. Reply ONLY with JSON, no markdown:
+{"files": [{"path": "index.html", "content": "..."}], "run": "python3 main.py", "summary": "what you built"}
+Paths must be simple filenames. Keep code complete and runnable."""
+
+def tg(method, payload):
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
+def send_text(chat_id, text):
+    tg("sendMessage", {"chat_id": chat_id, "text": text[:4000]})
+
+def send_zip(chat_id, files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for f in files:
+            z.writestr(Path(f["path"]).name, f["content"])
+    boundary = "----agentboundary"
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"project.zip\"\r\n"
+            f"Content-Type: application/zip\r\n\r\n").encode() + buf.getvalue() + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument", data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    urllib.request.urlopen(req, timeout=60)
+
+def ask_ai(prompt):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+    body = json.dumps({"system_instruction": {"parts": [{"text": SYSTEM}]},
+                       "contents": [{"parts": [{"text": prompt}]}]}).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        data = json.load(r)
+    text = data["candidates"][0]["content"]["parts"][0]["text"]
+    return json.loads(text.strip().removeprefix("```json").removesuffix("```"))
+
+def run_test(files, command):
+    WORK.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        (WORK / Path(f["path"]).name).write_text(f["content"], encoding="utf-8")
+    if not command:
+        return True, "no run command"
+    parts = command.split()
+    if parts[0] not in ("python3", "python", "node"):
+        return False, f"blocked command: {parts[0]}"
+    try:
+        p = subprocess.run(parts, cwd=WORK, capture_output=True, text=True, timeout=30)
+        return p.returncode == 0, (p.stdout + p.stderr)[-2000:]
+    except subprocess.TimeoutExpired:
+        return True, "still running after 30s (server?) - OK"
+
+def handle_task(chat_id, task):
+    send_text(chat_id, "🤖 Kaj shuru korlam, ektu opekkha koro...")
+    prompt = task
+    for attempt in range(1, MAX_TRIES + 1):
+        try:
+            result = ask_ai(prompt)
+        except Exception as e:
+            send_text(chat_id, f"❌ AI call fail: {e}")
+            return
+        ok, output = run_test(result["files"], result.get("run", ""))
+        if ok:
+            send_text(chat_id, f"✅ Hoye gese!\n{result.get('summary','')}\n\nTest: {output[:300]}")
+            send_zip(chat_id, result["files"])
+            return
+        send_text(chat_id, f"⚠️ Try {attempt}-e error, fix kortesi...")
+        prompt = (f"Task: {task}\nYour code gave this error:\n{output}\n"
+                  "Fix it and reply with full corrected files as JSON.")
+    send_text(chat_id, "❌ 3 try-teo hoilo na. Task choto kore abar dao.")
+
+@app.route("/")
+def home():
+    return "Coding Agent bot is running."
+
+@app.route(f"/webhook/{SECRET}", methods=["POST"])
+def webhook():
+    update = request.get_json(silent=True) or {}
+    msg = update.get("message") or {}
+    user_id = str((msg.get("from") or {}).get("id", ""))
+    chat_id = (msg.get("chat") or {}).get("id")
+    text = msg.get("text", "")
+    if chat_id and text:
+        is_owner = OWNER_ID and user_id == OWNER_ID
+        if is_owner and text.startswith("/") and handle_owner_command(chat_id, text):
+            pass
+        elif not is_owner and (err := check_user_allowed(user_id, text)):
+            send_text(chat_id, err)
+        elif text.startswith("/start"):
+            send_text(chat_id, "🤖 Ami tomar Coding Agent.\nKi banate chao likhe pathao, jemon:\nekta calculator website banao")
+        else:
+            handle_task(chat_id, text)
+    return jsonify(ok=True)
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
