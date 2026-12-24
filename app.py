@@ -89,8 +89,10 @@ def handle_owner_command(chat_id, text):
     return True
 
 app = Flask(__name__)
-SYSTEM = """You are a coding agent. Reply ONLY with JSON, no markdown:
-{"files": [{"path": "index.html", "content": "..."}], "run": "python3 main.py", "summary": "what you built"}
+SYSTEM = """You are a friendly coding agent. The user speaks Bengali or Roman Bengali.
+If the user asks a question or chats, reply ONLY with JSON: {"files": [], "run": "", "summary": "your answer in the user's language"}
+If the user asks to build something, reply ONLY with JSON, no markdown:
+{"files": [{"path": "index.html", "content": "..."}], "run": "python3 main.py", "summary": "what you built, in the user's language"}
 Paths must be simple filenames. Keep code complete and runnable."""
 
 def tg(method, payload):
@@ -131,7 +133,10 @@ def ask_ai(prompt):
         body = e.read().decode("utf-8", "ignore")[:500]
         raise RuntimeError(f"Gemini HTTP {e.code}: {body}")
     text = data["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(text.strip().removeprefix("```json").removesuffix("```"))
+    try:
+        return json.loads(text.strip().removeprefix("```json").removesuffix("```"))
+    except Exception:
+        return {"files": [], "run": "", "summary": text.strip()}
 
 def transcribe_voice(file_id):
     import base64
@@ -179,6 +184,9 @@ def _handle_task_inner(chat_id, task, task_id):
             send_text(chat_id, f"❌ AI call fail: {e}")
             return
         if chat_id in CANCELLED or CURRENT_TASK.get(chat_id) != task_id:
+            return
+        if not result.get("files"):
+            send_text(chat_id, result.get("summary") or "Bujhlam na, abar bolo.")
             return
         ok, output = run_test(result["files"], result.get("run", ""))
         if chat_id in CANCELLED or CURRENT_TASK.get(chat_id) != task_id:
