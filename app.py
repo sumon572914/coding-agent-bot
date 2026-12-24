@@ -133,6 +133,23 @@ def ask_ai(prompt):
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     return json.loads(text.strip().removeprefix("```json").removesuffix("```"))
 
+def transcribe_voice(file_id):
+    import base64
+    info = tg("getFile", {"file_id": file_id})
+    path = info["result"]["file_path"]
+    with urllib.request.urlopen(f"https://api.telegram.org/file/bot{BOT_TOKEN}/{path}", timeout=60) as r:
+        audio = r.read()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+    body = json.dumps({"contents": [{"parts": [
+        {"text": "Ei voice message-ta shune ki bolse, thik sei kothata lekha akare dao. Shudhu lekha-ta dao, onno kichu na."},
+        {"inline_data": {"mime_type": "audio/ogg", "data": base64.b64encode(audio).decode()}},
+    ]}]}).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        data = json.load(r)
+    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+
 def run_test(files, command):
     WORK.mkdir(parents=True, exist_ok=True)
     for f in files:
@@ -168,7 +185,7 @@ def _handle_task_inner(chat_id, task, task_id):
             return
         if ok:
             send_text(chat_id, f"✅ Hoye gese!\n{result.get('summary','')}\n\nTest: {output[:300]}")
-            html = result["files"].get("index.html")
+            html = next((f["content"] for f in result["files"] if f["path"].endswith("index.html")), None)
             if html:
                 import uuid
                 pid = uuid.uuid4().hex[:10]
@@ -210,6 +227,25 @@ def webhook():
     user_id = str((msg.get("from") or {}).get("id", ""))
     chat_id = (msg.get("chat") or {}).get("id")
     text = msg.get("text", "")
+    voice = msg.get("voice") or msg.get("audio")
+    if chat_id and voice and not text:
+        def _voice_task():
+            is_owner = OWNER_ID and user_id == OWNER_ID
+            if not is_owner:
+                err = check_user_allowed(user_id, "voice task")
+                if err:
+                    send_text(chat_id, err)
+                    return
+            try:
+                send_text(chat_id, "🎧 Voice shunchi...")
+                heard = transcribe_voice(voice["file_id"])
+                send_text(chat_id, f"🎧 Shunlam: {heard}")
+                handle_task(chat_id, heard)
+            except Exception as e:
+                send_text(chat_id, f"❌ Voice bujhte parlam na: {e}")
+        import threading
+        threading.Thread(target=_voice_task, daemon=True).start()
+        return jsonify(ok=True)
     if chat_id and text:
         is_owner = OWNER_ID and user_id == OWNER_ID
         low = text.lower()
