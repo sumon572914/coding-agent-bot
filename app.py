@@ -118,8 +118,12 @@ def ask_ai(prompt):
                        "contents": [{"parts": [{"text": prompt}]}]}).encode()
     req = urllib.request.Request(url, data=body, headers={
         "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        data = json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "ignore")[:500]
+        raise RuntimeError(f"Gemini HTTP {e.code}: {body}")
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     return json.loads(text.strip().removeprefix("```json").removesuffix("```"))
 
