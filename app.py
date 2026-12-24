@@ -170,6 +170,23 @@ def transcribe_voice(file_id):
         data = json.load(r)
     return data["candidates"][0]["content"]["parts"][0]["text"].strip()
 
+def understand_video(file_id):
+    import base64
+    info = tg("getFile", {"file_id": file_id})
+    path = info["result"]["file_path"]
+    with urllib.request.urlopen(f"https://api.telegram.org/file/bot{BOT_TOKEN}/{path}", timeout=120) as r:
+        video = r.read()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+    body = json.dumps({"contents": [{"parts": [
+        {"text": "Ei video-te ki function/kaj dekhano hoise, bistarito bolo. User oi rokom ekta tool/bot banate chay. Ki ki button, ki ki kaj hoy, shob lekho."},
+        {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(video).decode()}},
+    ]}]}).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
+    with urllib.request.urlopen(req, timeout=180) as r:
+        data = json.load(r)
+    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+
 def run_test(files, command):
     WORK.mkdir(parents=True, exist_ok=True)
     for f in files:
@@ -256,6 +273,26 @@ def webhook():
     chat_id = (msg.get("chat") or {}).get("id")
     text = msg.get("text", "")
     voice = msg.get("voice") or msg.get("audio")
+    video = msg.get("video") or msg.get("video_note")
+    if chat_id and video and not text:
+        caption = msg.get("caption", "")
+        def _video_task():
+            is_owner = OWNER_ID and user_id == OWNER_ID
+            if not is_owner:
+                err = check_user_allowed(user_id, "video task")
+                if err:
+                    send_text(chat_id, err)
+                    return
+            try:
+                send_text(chat_id, "🎬 Video dekhtesi...")
+                seen = understand_video(video["file_id"])
+                send_text(chat_id, f"🎬 Video-te dekhlam:\n{seen[:1500]}")
+                handle_task(chat_id, f"Video-te dekha function onujayi tool/bot banao. {caption}\nVideo bornona: {seen}")
+            except Exception as e:
+                send_text(chat_id, f"❌ Video bujhte parlam na: {e}")
+        import threading
+        threading.Thread(target=_video_task, daemon=True).start()
+        return jsonify(ok=True)
     if chat_id and voice and not text:
         def _voice_task():
             is_owner = OWNER_ID and user_id == OWNER_ID
