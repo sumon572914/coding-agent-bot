@@ -41,6 +41,7 @@ settings = {
 usage = {}  # user_id -> (date, count)
 CANCELLED = set()
 RUNNING = set()
+CURRENT_TASK = {}
 STOP_PHRASES = ["থাম", "কথা শোনো", "কথা শুনো", "stop", "thamo", "kotha shono", "kotha shuno"]
 
 def check_user_allowed(user_id, text):
@@ -145,13 +146,12 @@ def run_test(files, command):
     except subprocess.TimeoutExpired:
         return True, "still running after 30s (server?) - OK"
 
-def _handle_task_inner(chat_id, task):
-    CANCELLED.discard(chat_id)
+def _handle_task_inner(chat_id, task, task_id):
     RUNNING.add(chat_id)
     send_text(chat_id, "🤖 Kaj shuru korlam, ektu opekkha koro... Thamte chaile /stop dao.")
     prompt = task
     for attempt in range(1, MAX_TRIES + 1):
-        if chat_id in CANCELLED:
+        if chat_id in CANCELLED or CURRENT_TASK.get(chat_id) != task_id:
             send_text(chat_id, "🛑 Thik ache, kaj thamiye dilam. Bolo, shunchi.")
             return
         try:
@@ -159,7 +159,11 @@ def _handle_task_inner(chat_id, task):
         except Exception as e:
             send_text(chat_id, f"❌ AI call fail: {e}")
             return
+        if chat_id in CANCELLED or CURRENT_TASK.get(chat_id) != task_id:
+            return
         ok, output = run_test(result["files"], result.get("run", ""))
+        if chat_id in CANCELLED or CURRENT_TASK.get(chat_id) != task_id:
+            return
         if ok:
             send_text(chat_id, f"✅ Hoye gese!\n{result.get('summary','')}\n\nTest: {output[:300]}")
             send_zip(chat_id, result["files"])
@@ -170,10 +174,15 @@ def _handle_task_inner(chat_id, task):
     send_text(chat_id, "❌ 3 try-teo hoilo na. Task choto kore abar dao.")
 
 def handle_task(chat_id, task):
+    import time
+    task_id = time.time()
+    CURRENT_TASK[chat_id] = task_id
+    CANCELLED.discard(chat_id)
     try:
-        _handle_task_inner(chat_id, task)
+        _handle_task_inner(chat_id, task, task_id)
     finally:
-        RUNNING.discard(chat_id)
+        if CURRENT_TASK.get(chat_id) == task_id:
+            RUNNING.discard(chat_id)
 
 @app.route("/")
 def home():
