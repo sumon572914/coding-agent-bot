@@ -42,6 +42,8 @@ usage = {}  # user_id -> (date, count)
 CANCELLED = set()
 RUNNING = set()
 CURRENT_TASK = {}
+PREVIEWS = {}
+SERVICE_URL = os.environ.get("SERVICE_URL", "https://coding-agent-bot-9klg.onrender.com")
 STOP_PHRASES = ["থাম", "কথা শোনো", "কথা শুনো", "stop", "thamo", "kotha shono", "kotha shuno"]
 
 def check_user_allowed(user_id, text):
@@ -166,6 +168,12 @@ def _handle_task_inner(chat_id, task, task_id):
             return
         if ok:
             send_text(chat_id, f"✅ Hoye gese!\n{result.get('summary','')}\n\nTest: {output[:300]}")
+            html = result["files"].get("index.html")
+            if html:
+                import uuid
+                pid = uuid.uuid4().hex[:10]
+                PREVIEWS[pid] = html
+                send_text(chat_id, f"🌐 Live link:\n{SERVICE_URL}/preview/{pid}\n\nLink khullei tool use korte parba. Server ghumiye thakle prothombar 1 minute lagte pare.")
             send_zip(chat_id, result["files"])
             return
         send_text(chat_id, f"⚠️ Try {attempt}-e error, fix kortesi...")
@@ -183,6 +191,13 @@ def handle_task(chat_id, task):
     finally:
         if CURRENT_TASK.get(chat_id) == task_id:
             RUNNING.discard(chat_id)
+
+@app.route("/preview/<pid>")
+def preview(pid):
+    html = PREVIEWS.get(pid)
+    if not html:
+        return "Preview expired. Bot-e abar banate bolo.", 404
+    return html, 200, {"Content-Type": "text/html; charset=utf-8"}
 
 @app.route("/")
 def home():
