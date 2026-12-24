@@ -122,17 +122,27 @@ def send_zip(chat_id, files):
     urllib.request.urlopen(req, timeout=60)
 
 def ask_ai(prompt):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
-    body = json.dumps({"system_instruction": {"parts": [{"text": SYSTEM}]},
-                       "contents": [{"parts": [{"text": prompt}]}]}).encode()
-    req = urllib.request.Request(url, data=body, headers={
-        "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            data = json.load(r)
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "ignore")[:500]
-        raise RuntimeError(f"Gemini HTTP {e.code}: {body}")
+    import time
+    last_err = None
+    for model in [MODEL, "gemini-3.5-flash-lite", MODEL]:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        body = json.dumps({"system_instruction": {"parts": [{"text": SYSTEM}]},
+                           "contents": [{"parts": [{"text": prompt}]}]}).encode()
+        req = urllib.request.Request(url, data=body, headers={
+            "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = json.load(r)
+            break
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", "ignore")[:500]
+            last_err = RuntimeError(f"Gemini HTTP {e.code}: {err_body}")
+            if e.code in (429, 500, 503):
+                time.sleep(8)
+                continue
+            raise last_err
+    else:
+        raise last_err
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     try:
         return json.loads(text.strip().removeprefix("```json").removesuffix("```"))
