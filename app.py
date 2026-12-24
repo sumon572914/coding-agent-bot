@@ -43,6 +43,7 @@ CANCELLED = set()
 RUNNING = set()
 CURRENT_TASK = {}
 START_TIME = {}
+HISTORY = {}
 PREVIEWS = {}
 SERVICE_URL = os.environ.get("SERVICE_URL", "https://coding-agent-bot-9klg.onrender.com")
 STOP_PHRASES = ["থাম", "কথা শোনো", "কথা শুনো", "stop", "thamo", "kotha shono", "kotha shuno"]
@@ -90,7 +91,10 @@ def handle_owner_command(chat_id, text):
     return True
 
 app = Flask(__name__)
-SYSTEM = """You are a friendly coding agent. The user speaks Bengali or Roman Bengali.
+SYSTEM = """You are a friendly coding agent, like a helpful friend. The user speaks Bengali or Roman Bengali, often by voice, in short incomplete sentences.
+Understand what he really wants even if he does not explain fully. Use the conversation history to understand references like "eta", "oi ta", "ager ta".
+If something is truly unclear, ask ONE short question in Bengali instead of guessing wrong.
+Never refuse a normal coding/website/app task. Build exactly what he asked, simple and usable on mobile.
 If the user asks a question or chats, reply ONLY with JSON: {"files": [], "run": "", "summary": "your answer in the user's language"}
 If the user asks to build something, reply ONLY with JSON, no markdown:
 {"files": [{"path": "index.html", "content": "..."}], "run": "python3 main.py", "summary": "what you built, in the user's language"}
@@ -184,7 +188,9 @@ def run_test(files, command):
 def _handle_task_inner(chat_id, task, task_id):
     RUNNING.add(chat_id)
     send_text(chat_id, "🤖 Kaj shuru korlam, ektu opekkha koro... Thamte chaile /stop dao.")
-    prompt = task
+    hist = HISTORY.get(chat_id, [])[-6:]
+    prompt = ("Ager kotha:\n" + "\n".join(hist) + "\n\nEkhonkar kaj: " + task) if hist else task
+    HISTORY.setdefault(chat_id, []).append("User: " + task)
     for attempt in range(1, MAX_TRIES + 1):
         if chat_id in CANCELLED or CURRENT_TASK.get(chat_id) != task_id:
             send_text(chat_id, "🛑 Thik ache, kaj thamiye dilam. Bolo, shunchi.")
@@ -198,6 +204,7 @@ def _handle_task_inner(chat_id, task, task_id):
             return
         if not result.get("files"):
             send_text(chat_id, result.get("summary") or "Bujhlam na, abar bolo.")
+            HISTORY.setdefault(chat_id, []).append("Agent: " + (result.get("summary") or ""))
             return
         ok, output = run_test(result["files"], result.get("run", ""))
         if chat_id in CANCELLED or CURRENT_TASK.get(chat_id) != task_id:
@@ -211,6 +218,7 @@ def _handle_task_inner(chat_id, task, task_id):
                 PREVIEWS[pid] = html
                 send_text(chat_id, f"🌐 Live link:\n{SERVICE_URL}/preview/{pid}\n\nLink khullei tool use korte parba. Server ghumiye thakle prothombar 1 minute lagte pare.")
             send_zip(chat_id, result["files"])
+            HISTORY.setdefault(chat_id, []).append("Agent banailo: " + (result.get("summary") or ""))
             return
         send_text(chat_id, f"⚠️ Try {attempt}-e error, fix kortesi...")
         prompt = (f"Task: {task}\nYour code gave this error:\n{output}\n"
