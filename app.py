@@ -143,7 +143,8 @@ def run_test(files, command):
         return True, "still running after 30s (server?) - OK"
 
 def handle_task(chat_id, task):
-    send_text(chat_id, "🤖 Kaj shuru korlam, ektu opekkha koro...")
+    CANCELLED.discard(chat_id)
+    send_text(chat_id, "🤖 Kaj shuru korlam, ektu opekkha koro... Thamte chaile /stop dao.")
     prompt = task
     for attempt in range(1, MAX_TRIES + 1):
         try:
