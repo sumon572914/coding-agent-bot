@@ -42,6 +42,7 @@ usage = {}  # user_id -> (date, count)
 CANCELLED = set()
 RUNNING = set()
 CURRENT_TASK = {}
+START_TIME = {}
 PREVIEWS = {}
 SERVICE_URL = os.environ.get("SERVICE_URL", "https://coding-agent-bot-9klg.onrender.com")
 STOP_PHRASES = ["থাম", "কথা শোনো", "কথা শুনো", "stop", "thamo", "kotha shono", "kotha shuno"]
@@ -210,6 +211,7 @@ def handle_task(chat_id, task):
     import time
     task_id = time.time()
     CURRENT_TASK[chat_id] = task_id
+    START_TIME[chat_id] = task_id
     CANCELLED.discard(chat_id)
     try:
         _handle_task_inner(chat_id, task, task_id)
@@ -257,7 +259,14 @@ def webhook():
     if chat_id and text:
         is_owner = OWNER_ID and user_id == OWNER_ID
         low = text.lower()
-        if chat_id in RUNNING and len(text) < 80 and any(ph in low for ph in STOP_PHRASES):
+        if len(text) < 80 and any(ph in text for ph in ["কতক্ষণ", "কী অবস্থা", "কি অবস্থা", "হইছে নাকি", "হয় নাই"]) or text.startswith("/status"):
+            if chat_id in RUNNING:
+                import time
+                mins = max(1, int((time.time() - START_TIME.get(chat_id, time.time())) / 60) + 1)
+                send_text(chat_id, f"⏳ Kaj choltese, {mins} minute hoilo shuru korsi. Choto kaj 1-2 minute, boro kaj 3-5 minute lagte pare. Shesh holei janabo.")
+            else:
+                send_text(chat_id, "✅ Ekhon kono kaj choltese na. Notun kaj dao.")
+        elif chat_id in RUNNING and len(text) < 80 and any(ph in low for ph in STOP_PHRASES):
             CANCELLED.add(chat_id)
             send_text(chat_id, "🛑 Thik ache, thamchi. Bolo, shunchi.")
         elif text.startswith("/stop"):
