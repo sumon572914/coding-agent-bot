@@ -39,6 +39,9 @@ settings = {
     "daily_limit": int(os.environ.get("DAILY_LIMIT", "5")),
 }
 usage = {}  # user_id -> (date, count)
+CANCELLED = set()
+RUNNING = set()
+STOP_PHRASES = ["থাম", "কথা শোনো", "কথা শুনো", "stop", "thamo", "kotha shono", "kotha shuno"]
 
 def check_user_allowed(user_id, text):
     """User der jonno niyom. Owner er khetre ei check chole na."""
@@ -142,11 +145,15 @@ def run_test(files, command):
     except subprocess.TimeoutExpired:
         return True, "still running after 30s (server?) - OK"
 
-def handle_task(chat_id, task):
+def _handle_task_inner(chat_id, task):
     CANCELLED.discard(chat_id)
+    RUNNING.add(chat_id)
     send_text(chat_id, "🤖 Kaj shuru korlam, ektu opekkha koro... Thamte chaile /stop dao.")
     prompt = task
     for attempt in range(1, MAX_TRIES + 1):
+        if chat_id in CANCELLED:
+            send_text(chat_id, "🛑 Thik ache, kaj thamiye dilam. Bolo, shunchi.")
+            return
         try:
             result = ask_ai(prompt)
         except Exception as e:
@@ -162,6 +169,12 @@ def handle_task(chat_id, task):
                   "Fix it and reply with full corrected files as JSON.")
     send_text(chat_id, "❌ 3 try-teo hoilo na. Task choto kore abar dao.")
 
+def handle_task(chat_id, task):
+    try:
+        _handle_task_inner(chat_id, task)
+    finally:
+        RUNNING.discard(chat_id)
+
 @app.route("/")
 def home():
     return "Coding Agent bot is running."
@@ -175,14 +188,22 @@ def webhook():
     text = msg.get("text", "")
     if chat_id and text:
         is_owner = OWNER_ID and user_id == OWNER_ID
-        if is_owner and text.startswith("/") and handle_owner_command(chat_id, text):
+        low = text.lower()
+        if chat_id in RUNNING and len(text) < 80 and any(ph in low for ph in STOP_PHRASES):
+            CANCELLED.add(chat_id)
+            send_text(chat_id, "🛑 Thik ache, thamchi. Bolo, shunchi.")
+        elif text.startswith("/stop"):
+            CANCELLED.add(chat_id)
+            send_text(chat_id, "🛑 Stop signal dilam.")
+        elif is_owner and text.startswith("/") and handle_owner_command(chat_id, text):
             pass
         elif not is_owner and (err := check_user_allowed(user_id, text)):
             send_text(chat_id, err)
         elif text.startswith("/start"):
             send_text(chat_id, "🤖 Ami tomar Coding Agent.\nKi banate chao likhe pathao, jemon:\nekta calculator website banao")
         else:
-            handle_task(chat_id, text)
+            import threading
+            threading.Thread(target=handle_task, args=(chat_id, text), daemon=True).start()
     return jsonify(ok=True)
 
 if __name__ == "__main__":
